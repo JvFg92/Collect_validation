@@ -141,7 +141,6 @@ int main(void)
     fres = f_mount(&FatFs, "", 1);
     if (fres != FR_OK) {
         printf("SD Mount Error: (%i)\r\n", fres);
-        // We continue anyway to test CAN part, but you might want to Error_Handler()
     } else {
         printf("SD Card Mounted successfully.\r\n");
     }
@@ -149,7 +148,7 @@ int main(void)
     // 3. Create/Open CSV File and write Header
     fres = f_open(&fil, "yak_log.csv", FA_WRITE | FA_OPEN_ALWAYS);
     if (fres == FR_OK) {
-        f_lseek(&fil, f_size(&fil)); // Append mode
+        f_lseek(&fil, f_size(&fil));
 
         if (f_size(&fil) == 0) {
             char header[] = "Timestamp_ms,CAN_ID,D0,D1,D2,D3,D4,D5,D6,D7\n";
@@ -171,7 +170,7 @@ int main(void)
     // Variables for playback
     static uint32_t last_send = 0;
     static uint8_t msg_index = 0;
-    const uint8_t total_msgs = sizeof(playbackData) / sizeof(CanExampleMsg);
+   const uint8_t total_msgs = sizeof(playbackData) / sizeof(CanExampleMsg);
 
   /* USER CODE END 2 */
 
@@ -180,40 +179,42 @@ int main(void)
   while (1)
   {
     /* USER CODE END WHILE */
-	  if (User_FDCAN_Receive(&hfdcan1, &rxID, rxBuffer)) {
+	  /* USER CODE END WHILE */
+	  	  if (User_FDCAN_Receive(&hfdcan1, &rxID, rxBuffer)) {
 
-	          sprintf(logBuffer, "%lu,0x%lX,%02X,%02X,%02X,%02X,%02X,%02X,%02X,%02X\n",
-	                  HAL_GetTick(),
-	                  rxID,
-	                  rxBuffer[0], rxBuffer[1], rxBuffer[2], rxBuffer[3],
-	                  rxBuffer[4], rxBuffer[5], rxBuffer[6], rxBuffer[7]);
+	  	          sprintf(logBuffer, "%lu,0x%lX,%02X,%02X,%02X,%02X,%02X,%02X,%02X,%02X\n",
+	  	                  HAL_GetTick(),
+	  	                  rxID,
+	  	                  rxBuffer[0], rxBuffer[1], rxBuffer[2], rxBuffer[3],
+	  	                  rxBuffer[4], rxBuffer[5], rxBuffer[6], rxBuffer[7]);
+	  	          printf("Message Arrived... \r\n");
+	  	          printf("Rx: %s", logBuffer); // Debug to UART
 
-	          printf("Rx: %s", logBuffer); // Debug to UART
+	  	          if(f_open(&fil, "yak_log.csv", FA_WRITE | FA_OPEN_APPEND) == FR_OK) {
+	  	              f_write(&fil, logBuffer, strlen(logBuffer), &bytesWritten);
+	  	              f_close(&fil);
+	  	          }
+	  	      }
 
-	          if(f_open(&fil, "yak_log.csv", FA_WRITE | FA_OPEN_APPEND) == FR_OK) {
-	              f_write(&fil, logBuffer, strlen(logBuffer), &bytesWritten);
-	              f_close(&fil);
-	          }
-	      }
+	  	      // --- 2. SENDER (Playback YAK Messages) ---
+	  	      // Sends a different message from the CSV every 100ms
 
-	      // --- 2. SENDER (Playback YAK Messages) ---
-	      // Sends a different message from the CSV every 100ms
+	  	      if (HAL_GetTick() - last_send > 100) {
 
-	      if (HAL_GetTick() - last_send > 100) {
+	  	          CanExampleMsg *msg = &playbackData[msg_index];
 
-	          CanExampleMsg *msg = &playbackData[msg_index];
+	  	          // Send using FDCAN2 (assuming cross-connected to FDCAN1)
+	  	          User_FDCAN_Send(&hfdcan2, msg->id, msg->data, msg->dlc);
 
-	          // Send using FDCAN2 (assuming cross-connected to FDCAN1)
-	          User_FDCAN_Send(&hfdcan2, msg->id, msg->data, msg->dlc);
+	  	          // Advance index
+	  	          msg_index++;
+	  	          if (msg_index >= total_msgs) msg_index = 0;
+	  	          printf("Sending message... \r\n");
+	  	          HAL_Delay(500);
+	  	          last_send = HAL_GetTick();
+	  	      }
 
-	          // Advance index
-	          msg_index++;
-	          if (msg_index >= total_msgs) msg_index = 0;
 
-	          last_send = HAL_GetTick();
-	          printf("Sending message... \r\n");
-	          HAL_Delay(500);
-	      }
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */
@@ -256,8 +257,8 @@ void SystemClock_Config(void)
                               |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
   RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
   RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
-  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
-  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV4;
 
   if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_4) != HAL_OK)
   {
