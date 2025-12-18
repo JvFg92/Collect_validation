@@ -31,7 +31,11 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-
+typedef struct {
+    uint32_t id;
+    uint8_t dlc; // Data Length Code
+    uint8_t data[8];
+} CanExampleMsg;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -47,7 +51,18 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
+FATFS FatFs;
+FIL fil;
+FRESULT fres;
 
+/* Messages extracted from YAK_CAN_MESSAGE.csv */
+CanExampleMsg playbackData[] = {
+    {0x32E, 8, {0x04, 0xB1, 0x00, 0x00, 0xC1, 0x00, 0x00, 0x00}},
+    {0x02E, 8, {0x2B, 0x29, 0x64, 0x00, 0x01, 0x00, 0x00, 0x00}},
+    {0x22E, 8, {0x29, 0x00, 0x0A, 0xB1, 0x00, 0x00, 0x00, 0x00}},
+    {0x52E, 4, {0x00, 0x00, 0x00, 0x00}},
+    {0x2AE, 5, {0x00, 0x01, 0x00, 0x00, 0x00}}
+};
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -113,119 +128,50 @@ int main(void)
     Error_Handler();
   }
   /* USER CODE BEGIN 2 */
-  printf("\r\n~ Tryout CAN: ~\r\n\r\n");
-
-  User_FDCAN_Start(&hfdcan1);
-  User_FDCAN_Start(&hfdcan2);
-
-  uint8_t txData1[] = {0x10, 0x20, 0x30, 0x40};
-  uint8_t txData2[] = {0xAA, 0xBB};
-
-  uint32_t rxID;
-  uint8_t rxBuffer[8];
-
-  User_FDCAN_Send(&hfdcan1, 0x100, txData1, 4);
-  printf(" Message 1 send (%d)... \r\n",txData1);
-  HAL_Delay(10);
-
-  if (User_FDCAN_Receive(&hfdcan1, &rxID, rxBuffer)) {
-  	            // CAN1 recebeu a resposta do CAN2 (ID 0x200)
-  		  printf("Message Arrived CAN1 \n");
-  		  printf("Can RX buffer: %d \r\n",rxBuffer);
-  	        }
-  	  HAL_Delay(100);
-
-
-  User_FDCAN_Send(&hfdcan2, 0x200, txData2, 2);
-  printf("Message 2 send (%d)... \r\n",txData2);
-  HAL_Delay(10);
-
-  if (User_FDCAN_Receive(&hfdcan2, &rxID, rxBuffer)) {
-  	            // CAN1 recebeu a resposta do CAN2 (ID 0x200)
-  		  printf("Message Arrived CAN2 \n");
-  		  printf("Can RX buffer: %d \r\n",rxBuffer);
-  	        }
-  HAL_Delay(100);
-
-  printf("\r\n~ Tryout SD_CARD: ~\r\n\r\n");
-
-  HAL_Delay(1000); //a short delay is important to let the SD card settle
-
-   //some variables for FatFs
   FATFS FatFs; 	//Fatfs handle
   FIL fil; 		//File handle
   FRESULT fres; //Result after operations
 
-  //Open the file system
-  fres = f_mount(&FatFs, "", 1); //1=mount now
-  if (fres != FR_OK) {
-	  printf("f_mount error (%i)\r\n", fres);
-	  while(1);
-  }
+  printf("\r\n~ CAN CSV Logger & Playback Started ~\r\n");
 
-//Let's get some statistics from the SD card
-  DWORD free_clusters, free_sectors, total_sectors;
+  User_FDCAN_Start(&hfdcan1);
+  User_FDCAN_Start(&hfdcan2);
 
-  FATFS* getFreeFs;
+  HAL_Delay(500);
+    fres = f_mount(&FatFs, "", 1);
+    if (fres != FR_OK) {
+        printf("SD Mount Error: (%i)\r\n", fres);
+        // We continue anyway to test CAN part, but you might want to Error_Handler()
+    } else {
+        printf("SD Card Mounted successfully.\r\n");
+    }
 
-  fres = f_getfree("", &free_clusters, &getFreeFs);
-  if (fres != FR_OK) {
-	  printf("f_getfree error (%i)\r\n", fres);
-	  while(1);
-  }
+    // 3. Create/Open CSV File and write Header
+    fres = f_open(&fil, "yak_log.csv", FA_WRITE | FA_OPEN_ALWAYS);
+    if (fres == FR_OK) {
+        f_lseek(&fil, f_size(&fil)); // Append mode
 
-//Formula comes from ChaN's documentation
-  total_sectors = (getFreeFs->n_fatent - 2) * getFreeFs->csize;
-  free_sectors = free_clusters * getFreeFs->csize;
+        if (f_size(&fil) == 0) {
+            char header[] = "Timestamp_ms,CAN_ID,D0,D1,D2,D3,D4,D5,D6,D7\n";
+            UINT bytesWrote;
+            f_write(&fil, header, strlen(header), &bytesWrote);
+        }
+        f_close(&fil);
+        printf("Log file initialized.\r\n");
+    } else {
+        printf("File Open Error: (%i)\r\n", fres);
+    }
 
-  printf("SD card stats:\r\n%10lu KiB total drive space.\r\n%10lu KiB available.\r\n", total_sectors / 2, free_sectors / 2);
+    /* Variables for the loop */
+    uint32_t rxID;
+    uint8_t rxBuffer[8];
+    char logBuffer[100];
+    UINT bytesWritten;
 
-//Now let's try to open file "test.txt"
-  fres = f_open(&fil, "test.txt", FA_READ);
-  if (fres != FR_OK) {
-		printf("f_open error (%i)\r\n", fres);
-		while(1);
-  }
-  printf("I was able to open 'test.txt' for reading!\r\n");
-
-//Read 30 bytes from "test.txt" on the SD card
-  BYTE readBuf[30];
-
-//We can either use f_read OR f_gets to get data out of files
-//f_gets is a wrapper on f_read that does some string formatting for us
-  TCHAR* rres = f_gets((TCHAR*)readBuf, 30, &fil);
-  if(rres != 0) {
-	  printf("Read string from 'test.txt' contents: %s\r\n", readBuf);
-  } else {
-	  printf("f_gets error (%i)\r\n", fres);
-  }
-
-//Be a tidy kiwi - don't forget to close your file!
-  f_close(&fil);
-
-//Now let's try and write a file "write.txt"
-  fres = f_open(&fil, "write.txt", FA_WRITE | FA_OPEN_ALWAYS | FA_CREATE_ALWAYS);
-  if(fres == FR_OK) {
-	  printf("I was able to open 'write.txt' for writing\r\n");
-  } else {
-	  printf("f_open error (%i)\r\n", fres);
-  }
-
-//Copy in a string
-  strncpy((char*)readBuf, "a new file is made!", 19);
-  UINT bytesWrote;
-  fres = f_write(&fil, readBuf, 19, &bytesWrote);
-  if(fres == FR_OK) {
-	  printf("Wrote %i bytes to 'write.txt'!\r\n", bytesWrote);
-  } else {
-	  printf("f_write error (%i)\r\n", fres);
-  }
-
-//Be a tidy kiwi - don't forget to close your file!
-  f_close(&fil);
-
-//We're done, so de-mount the drive
-  f_mount(NULL, "", 0);
+    // Variables for playback
+    static uint32_t last_send = 0;
+    static uint8_t msg_index = 0;
+    const uint8_t total_msgs = sizeof(playbackData) / sizeof(CanExampleMsg);
 
   /* USER CODE END 2 */
 
@@ -234,7 +180,40 @@ int main(void)
   while (1)
   {
     /* USER CODE END WHILE */
+	  if (User_FDCAN_Receive(&hfdcan1, &rxID, rxBuffer)) {
 
+	          sprintf(logBuffer, "%lu,0x%lX,%02X,%02X,%02X,%02X,%02X,%02X,%02X,%02X\n",
+	                  HAL_GetTick(),
+	                  rxID,
+	                  rxBuffer[0], rxBuffer[1], rxBuffer[2], rxBuffer[3],
+	                  rxBuffer[4], rxBuffer[5], rxBuffer[6], rxBuffer[7]);
+
+	          printf("Rx: %s", logBuffer); // Debug to UART
+
+	          if(f_open(&fil, "yak_log.csv", FA_WRITE | FA_OPEN_APPEND) == FR_OK) {
+	              f_write(&fil, logBuffer, strlen(logBuffer), &bytesWritten);
+	              f_close(&fil);
+	          }
+	      }
+
+	      // --- 2. SENDER (Playback YAK Messages) ---
+	      // Sends a different message from the CSV every 100ms
+
+	      if (HAL_GetTick() - last_send > 100) {
+
+	          CanExampleMsg *msg = &playbackData[msg_index];
+
+	          // Send using FDCAN2 (assuming cross-connected to FDCAN1)
+	          User_FDCAN_Send(&hfdcan2, msg->id, msg->data, msg->dlc);
+
+	          // Advance index
+	          msg_index++;
+	          if (msg_index >= total_msgs) msg_index = 0;
+
+	          last_send = HAL_GetTick();
+	          printf("Sending message... \r\n");
+	          HAL_Delay(500);
+	      }
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */
